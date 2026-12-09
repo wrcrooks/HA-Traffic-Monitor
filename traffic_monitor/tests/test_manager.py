@@ -18,8 +18,13 @@ class FakePoller:
         self.started: list[str] = []
         self.stopped: list[str] = []
 
-    async def __call__(self, provider, geocoder, budget, mqtt, route: Route, stop_event: asyncio.Event) -> None:
+        self.refresh_events: dict[str, asyncio.Event] = {}
+
+    async def __call__(
+        self, provider, geocoder, budget, mqtt, route: Route, stop_event: asyncio.Event, refresh_event=None
+    ) -> None:
         self.started.append(route.id)
+        self.refresh_events[route.id] = refresh_event
         await stop_event.wait()
         self.stopped.append(route.id)
 
@@ -28,6 +33,14 @@ class FakeMqtt:
     def __init__(self) -> None:
         self.discovery_calls: list[list[str]] = []
         self.cleared: list[str] = []
+        self.hub_published = 0
+        self.marked_stale: list[str] = []
+
+    async def publish_hub(self, budget) -> None:
+        self.hub_published += 1
+
+    async def mark_stale(self, route_id: str) -> None:
+        self.marked_stale.append(route_id)
 
     async def publish_discovery(self, routes: list[Route]) -> None:
         self.discovery_calls.append([r.id for r in routes])
@@ -163,7 +176,82 @@ async def test_on_mqtt_connect_publishes_discovery_for_all_known_routes(tmp_path
 
     await manager.on_mqtt_connect()
 
+    assert mqtt.hub_published == 1
     assert mqtt.discovery_calls == [["a", "b"]]
+
+
+# -- commands from Home Assistant ------------------------------------------
+
+
+async def test_refresh_command_sets_the_routes_refresh_event(tmp_path):
+    manager, poller, mqtt, store = _manager(tmp_path)
+    await manager.create_route(_route("r"))
+    await asyncio.sleep(0.01)
+
+    await manager.on_mqtt_command("r", "refresh", "PRESS")
+
+    assert poller.refresh_events["r"].is_set()
+    await manager.shutdown()
+
+
+async def test_refresh_command_for_disabled_route_is_ignored(tmp_path):
+    manager, poller, mqtt, store = _manager(tmp_path)
+    await manager.create_route(_route("off", enabled=False))
+
+    await manager.on_mqtt_command("off", "refresh", "PRESS")  # must not raise
+
+    assert "off" not in manager.running_route_ids
+
+
+async def test_polling_switch_off_stops_route_persists_and_marks_stale(tmp_path):
+    manager, poller, mqtt, store = _manager(tmp_path)
+    await manager.create_route(_route("r"))
+    await asyncio.sleep(0.01)
+
+    await manager.on_mqtt_command("r", "polling", "OFF")
+
+    assert "r" not in manager.running_route_ids
+    assert store.get("r").enabled is False
+    assert mqtt.marked_stale == ["r"]
+    assert mqtt.discovery_calls[-1] == ["r"]  # switch state re-published
+
+
+async def test_polling_switch_on_starts_disabled_route(tmp_path):
+    manager, poller, mqtt, store = _manager(tmp_path)
+    await manager.create_route(_route("r", enabled=False))
+
+    await manager.on_mqtt_command("r", "polling", "on")
+    await asyncio.sleep(0.01)
+
+    assert "r" in manager.running_route_ids
+    assert store.get("r").enabled is True
+    await manager.shutdown()
+
+
+async def test_polling_switch_same_state_does_not_restart(tmp_path):
+    manager, poller, mqtt, store = _manager(tmp_path)
+    await manager.create_route(_route("r"))
+    await asyncio.sleep(0.01)
+
+    await manager.on_mqtt_command("r", "polling", "ON")
+    await asyncio.sleep(0.01)
+
+    assert poller.started == ["r"]
+    await manager.shutdown()
+
+
+async def test_commands_for_unknown_route_or_bad_payload_are_ignored(tmp_path):
+    manager, poller, mqtt, store = _manager(tmp_path)
+    await manager.create_route(_route("r"))
+    await asyncio.sleep(0.01)
+
+    await manager.on_mqtt_command("nope", "refresh", "PRESS")
+    await manager.on_mqtt_command("r", "polling", "MAYBE")
+    await manager.on_mqtt_command("r", "explode", "")
+
+    assert store.get("r").enabled is True
+    assert "r" in manager.running_route_ids
+    await manager.shutdown()
 
 
 async def test_shutdown_stops_every_running_task(tmp_path):

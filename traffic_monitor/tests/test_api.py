@@ -75,7 +75,7 @@ class _FakeMqtt:
         self._last_state[route_id] = payload
 
 
-async def _noop_poll_fn(provider, geocoder, budget, mqtt, route, stop_event) -> None:
+async def _noop_poll_fn(provider, geocoder, budget, mqtt, route, stop_event, refresh_event=None) -> None:
     await stop_event.wait()
 
 

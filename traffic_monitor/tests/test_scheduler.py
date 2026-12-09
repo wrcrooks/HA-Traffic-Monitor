@@ -171,3 +171,61 @@ async def test_poll_route_forever_outside_window_publishes_last_result_as_stale(
 
     assert provider.calls == 0  # never polled -- always outside its window
     assert len(mqtt.published) == 0  # and never had a result to (re)publish either
+
+
+# -- refresh (HA "Refresh" button) ------------------------------------------
+
+
+async def test_refresh_event_forces_poll_even_outside_window(tmp_path, monkeypatch):
+    import app.scheduler as scheduler
+
+    monkeypatch.setattr(scheduler, "REFRESH_COOLDOWN_SECONDS", 0)
+    provider = _FakeProvider(calc=_calc_with_one_route())
+    mqtt = _FakeMqtt()
+    stop_event = asyncio.Event()
+    refresh_event = asyncio.Event()
+    route = ROUTE.model_copy(
+        update={
+            "poll_interval_minutes": 60,
+            "schedule": Schedule(days=[], windows=[TimeWindow(start="00:00", end="23:59")]),
+        }
+    )
+    budget = BudgetGuard(path=tmp_path / "usage.json", monthly_limit=100)
+
+    async def drive():
+        await asyncio.sleep(0.02)
+        refresh_event.set()
+        await asyncio.sleep(0.02)
+        stop_event.set()
+
+    driver = asyncio.create_task(drive())
+    await poll_route_forever(provider, _FakeGeocoder(), budget, mqtt, route, stop_event, refresh_event)
+    await driver
+
+    assert provider.calls == 1  # only the forced poll -- the window is never active
+    _, _, stale, in_window = mqtt.published[0]
+    assert stale is False
+    assert in_window is False
+    assert not refresh_event.is_set()  # consumed
+
+
+async def test_refresh_within_cooldown_does_not_spend_api_budget(tmp_path):
+    provider = _FakeProvider(calc=_calc_with_one_route())
+    mqtt = _FakeMqtt()
+    stop_event = asyncio.Event()
+    refresh_event = asyncio.Event()
+    route = ROUTE.model_copy(update={"poll_interval_minutes": 60})
+    budget = BudgetGuard(path=tmp_path / "usage.json", monthly_limit=100)
+
+    async def drive():
+        await asyncio.sleep(0.02)
+        refresh_event.set()
+        await asyncio.sleep(0.02)
+        stop_event.set()
+
+    driver = asyncio.create_task(drive())
+    await poll_route_forever(provider, _FakeGeocoder(), budget, mqtt, route, stop_event, refresh_event)
+    await driver
+
+    assert provider.calls == 1  # the initial poll; the refresh hit the cooldown
+    assert budget.used() == 1

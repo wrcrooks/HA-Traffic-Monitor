@@ -11,6 +11,13 @@ the route is outside its active window, the API budget is exhausted, or
 the provider call failed. The last successfully fetched result keeps
 being republished (with stale=True) so entities don't go blank between
 successful polls -- only the attribute changes.
+
+`refresh_event` (set by the route's HA "Refresh" button, via
+RouteManager) wakes the loop early and forces a poll even outside the
+active window -- an explicit request from an automation should be
+honoured. REFRESH_COOLDOWN_SECONDS stops a runaway automation from
+draining the API budget: a refresh that soon after the last real poll
+just republishes the result already in hand.
 """
 from __future__ import annotations
 
@@ -27,6 +34,8 @@ from app.providers.tomtom import TomTomProvider
 
 logger = logging.getLogger("traffic_monitor.scheduler")
 
+REFRESH_COOLDOWN_SECONDS = 60
+
 
 async def poll_route_forever(
     provider: TomTomProvider,
@@ -35,7 +44,9 @@ async def poll_route_forever(
     mqtt: MqttPublisher,
     route: Route,
     stop_event: asyncio.Event,
+    refresh_event: asyncio.Event | None = None,
 ) -> None:
+    refresh_event = refresh_event or asyncio.Event()
     try:
         origin = await geocoder.geocode(route.origin_address)
         destination = await geocoder.geocode(route.destination_address)
@@ -54,26 +65,48 @@ async def poll_route_forever(
     )
 
     last_result: RouteAlternative | None = None
+    last_poll_at: float | None = None
+    forced = False
 
     while not stop_event.is_set():
         now = datetime.now().astimezone()
         in_window = route.schedule.is_active(now)
+        loop_now = asyncio.get_running_loop().time()
 
         fresh: RouteAlternative | None = None
-        if in_window:
-            fresh = await _poll_once(provider, budget, route, origin.point, destination.point)
-            if fresh is not None:
-                last_result = fresh
+        if forced and last_poll_at is not None and loop_now - last_poll_at < REFRESH_COOLDOWN_SECONDS:
+            # The entities already show the most recent poll -- nothing to do.
+            logger.info("Refresh for %r ignored -- polled %.0fs ago", route.name, loop_now - last_poll_at)
         else:
-            logger.debug("Route %r is outside its active window -- skipping poll", route.name)
+            if in_window or forced:
+                fresh = await _poll_once(provider, budget, route, origin.point, destination.point)
+                last_poll_at = loop_now
+                if fresh is not None:
+                    last_result = fresh
+            else:
+                logger.debug("Route %r is outside its active window -- skipping poll", route.name)
 
-        if last_result is not None:
-            await mqtt.publish_state(route, last_result, stale=(fresh is None), in_active_window=in_window)
+            if last_result is not None:
+                await mqtt.publish_state(route, last_result, stale=(fresh is None), in_active_window=in_window)
 
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=route.poll_interval_minutes * 60)
-        except asyncio.TimeoutError:
-            pass
+        forced = await _wait_for_next_tick(stop_event, refresh_event, route.poll_interval_minutes * 60)
+
+
+async def _wait_for_next_tick(stop_event: asyncio.Event, refresh_event: asyncio.Event, timeout: float) -> bool:
+    """Sleeps until the poll interval elapses, stop is requested, or a
+    refresh is requested. Returns True only for a refresh."""
+    stop_wait = asyncio.create_task(stop_event.wait())
+    refresh_wait = asyncio.create_task(refresh_event.wait())
+    try:
+        await asyncio.wait({stop_wait, refresh_wait}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in (stop_wait, refresh_wait):
+            t.cancel()
+        await asyncio.gather(stop_wait, refresh_wait, return_exceptions=True)
+    if refresh_event.is_set() and not stop_event.is_set():
+        refresh_event.clear()
+        return True
+    return False
 
 
 async def _poll_once(

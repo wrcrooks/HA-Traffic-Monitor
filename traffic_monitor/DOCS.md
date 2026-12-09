@@ -48,16 +48,90 @@ conditions; that's route pinning, arriving in M5.
 
 ## Entities
 
-Each route gets its own device with these sensors: **Duration** (current drive time),
-**Typical Duration** (free-flow baseline), **Delay** (how much longer than typical,
-right now -- the one most automations should use), **Incident Delay** (TomTom's
-own incident-relative metric, usually 0 outside genuine accidents/closures),
-**Distance**, **ETA**, and **Traffic Level** (`free_flow`/`light`/`moderate`/`heavy`).
+Everything is created automatically through MQTT Discovery -- no YAML. Entity IDs are
+derived from the route's name, so a route called "My Commute" produces
+`sensor.my_commute_duration`, `button.my_commute_refresh`, and so on. Rename any of
+them from the HA UI as usual.
+
+### Per route (one device per route)
+
+| Entity | Type | What it's for |
+|---|---|---|
+| Duration | `sensor` (min) | Current drive time with live traffic |
+| Typical Duration | `sensor` (min) | Free-flow baseline |
+| Delay | `sensor` (min) | Duration minus typical -- **the one most automations should use** |
+| Incident Delay | `sensor` (min) | TomTom's incident-relative delay; usually 0 outside accidents/closures |
+| Distance | `sensor` (km/mi) | Follows the `unit_system` option |
+| ETA | `sensor` (timestamp) | Arrival time if you left now |
+| Traffic Level | `sensor` (enum) | `free_flow` / `light` / `moderate` / `heavy` |
+| In Active Window | `binary_sensor` | On while the route is inside its configured schedule |
+| Stale | `binary_sensor` (problem, diagnostic) | On when the shown values didn't come from the latest poll (outside window, failed poll, budget exhausted, or polling switched off) |
+| Refresh | `button` | Poll right now, even outside the active window. Ignored within 60 s of the previous poll so a looping automation can't drain your API budget |
+| Polling | `switch` (config) | Enable/disable polling for the route -- the same setting as the UI's toggle |
 
 The Duration sensor also carries `route_name`, `origin`, `destination`, `avoid_tolls`,
-`last_updated`, `stale`, and `in_active_window` as attributes. A route outside its
-configured active window (or one that failed to poll) keeps reporting its last known
-values with `stale: true` rather than going blank.
+`last_updated`, `stale`, and `in_active_window` as attributes.
+
+### Add-on wide ("Traffic Monitor" device)
+
+| Entity | Type |
+|---|---|
+| API Requests Used (30d) | `sensor` (diagnostic) |
+| API Requests Remaining | `sensor` (diagnostic) |
+| API Budget Warning | `binary_sensor` (problem) -- on at 80% of the monthly limit |
+
+All entities go `unavailable` if the add-on stops.
+
+### Automation examples
+
+Warn me before I leave if the commute is bad:
+
+```yaml
+automation:
+  - alias: "Commute delay warning"
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.my_commute_delay
+        above: 10
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.my_commute_in_active_window
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.my_commute_stale
+        state: "off"
+    actions:
+      - action: notify.mobile_app_phone
+        data:
+          message: >
+            Commute is {{ states('sensor.my_commute_duration') }} min
+            ({{ states('sensor.my_commute_delay') }} min of delay).
+```
+
+Get a fresh number the moment you walk out the door, and only poll on workdays:
+
+```yaml
+automation:
+  - alias: "Refresh commute on leaving home"
+    triggers:
+      - trigger: state
+        entity_id: person.me
+        from: home
+    actions:
+      - action: button.press
+        target:
+          entity_id: button.my_commute_refresh
+
+  - alias: "Pause commute polling on holidays"
+    triggers:
+      - trigger: state
+        entity_id: calendar.holidays
+    actions:
+      - action: >
+          switch.turn_{{ 'off' if is_state('calendar.holidays', 'on') else 'on' }}
+        target:
+          entity_id: switch.my_commute_polling
+```
 
 ## API usage
 

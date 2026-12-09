@@ -141,7 +141,12 @@ and the user can rename them from the HA UI.
 | `sensor.<route>_distance` | distance, km/mi | Follows the configured unit system |
 | `sensor.<route>_eta` | timestamp | Arrival time if leaving now; HA renders this as a live countdown |
 | `sensor.<route>_traffic_level` | enum | `free_flow` / `light` / `moderate` / `heavy`, derived from `_delay` ÷ `_duration_typical` |
-| `sensor.api_requests_remaining` | diagnostic | Budget guard; one per add-on, not per route |
+| `binary_sensor.<route>_stale` | problem, diagnostic | Mirrors the `stale` attribute as a triggerable state |
+| `binary_sensor.<route>_in_active_window` | — | Mirrors the `in_active_window` attribute |
+| `button.<route>_refresh` | — | Forces an immediate poll; 60 s cooldown protects the budget |
+| `switch.<route>_polling` | config | Enables/disables the route (same as the UI toggle) |
+| `sensor.traffic_monitor_api_requests_used_30d` / `_remaining` | diagnostic | Budget guard; on the add-on-wide hub device, not per route |
+| `binary_sensor.traffic_monitor_api_budget_warning` | problem | On at 80% of the monthly limit |
 
 **Correction from the original draft:** `trafficDelayInSeconds` was initially assumed to be
 "delay vs. free-flow" and slated as the primary `_delay` sensor. Live testing against a real

@@ -116,10 +116,12 @@ async def lifespan(app: FastAPI):
                 unit_system=os.environ.get("TM_UNIT_SYSTEM", "metric"),
             )
             manager = RouteManager(provider, geocoder, budget, mqtt, store)
+            mqtt.on_command = manager.on_mqtt_command
             app.state.mqtt = mqtt
             app.state.manager = manager
 
             tasks.append(asyncio.create_task(mqtt.run(stop_event, on_connect=manager.on_mqtt_connect), name="mqtt"))
+            tasks.append(asyncio.create_task(manager.publish_usage_forever(stop_event), name="usage"))
             await manager.start_all()
             logger.info("Managing %d route(s)", len(store.list()))
 
@@ -156,7 +158,7 @@ def status() -> dict:
     store: RoutesStore | None = getattr(app.state, "store", None)
     return {
         "status": "ok",
-        "version": "0.4.0",
+        "version": "0.5.0",
         "api_key_configured": bool(os.environ.get("TM_API_KEY")),
         "unit_system": os.environ.get("TM_UNIT_SYSTEM", "metric"),
         "mqtt_configured": bool(os.environ.get("TM_MQTT_HOST")),

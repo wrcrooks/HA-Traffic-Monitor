@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0
+
+- Automation entities. Each route device now also gets:
+  - `binary_sensor` **Stale** and **In Active Window** -- the same facts
+    as the Duration sensor's attributes, but as entity states, which HA
+    automations can trigger and condition on directly.
+  - `button` **Refresh** -- forces an immediate poll (even outside the
+    active window). A refresh within 60 s of the last poll is ignored,
+    so a misbehaving automation can't drain the API budget.
+  - `switch` **Polling** -- enables/disables the route; goes through the
+    same path as the UI toggle, so the two stay in sync. Switching off
+    marks the route's last values as stale.
+- New add-on-wide "Traffic Monitor" hub device with **API Requests Used
+  (30d)**, **API Requests Remaining** and **API Budget Warning**
+  diagnostics (the `api_requests_remaining` sensor from the roadmap).
+  Route devices link to it via `via_device`.
+- The add-on now subscribes to MQTT: command topics
+  `traffic_monitor/<route_id>/{refresh,polling}/set`, and HA's
+  `homeassistant/status` birth message, on which it republishes all
+  discovery configs so entities recover cleanly after an HA restart.
+- DOCS.md gains a full entity table and automation examples.
+
 ## 0.4.0
 
 - Ingress UI (M4): the add-on now has a real UI, replacing raw API calls
